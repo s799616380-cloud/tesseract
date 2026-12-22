@@ -67,5 +67,30 @@ void LogisticVectorSVE(int n, const float *in, float *out) {
   ActivateVector<true>(n, in, out);
 }
 
+static inline svint32_t Quantize(svbool_t pg, const float *in) {
+  const auto y = svmul_n_f32_x(pg, svld1_f32(pg, in), 127.0f);
+  const auto mag = svminnm_n_f32_x(pg, svabs_f32_x(pg, y), 127.0f);
+  const auto q = svcvt_s32_f32_x(pg, svadd_n_f32_x(pg, mag, 0.5f));
+  return svneg_s32_m(q, svcmplt_n_f32(pg, y, 0.0f), q);
+}
+
+void FloatToInt8VectorSVE(int n, const float *in, int8_t *out) {
+  const int w = static_cast<int>(svcntw());
+  int i = 0;
+  for (; n - i >= 4 * w; i += 4 * w) {
+    const auto p = svptrue_b32();
+    // Keep the low halfword, then the low byte, in input order.
+    const auto a = svuzp1_s16(svreinterpret_s16(Quantize(p, in + i)),
+                              svreinterpret_s16(Quantize(p, in + i + w)));
+    const auto b = svuzp1_s16(svreinterpret_s16(Quantize(p, in + i + 2 * w)),
+                              svreinterpret_s16(Quantize(p, in + i + 3 * w)));
+    svst1_s8(svptrue_b8(), out + i, svuzp1_s8(svreinterpret_s8(a), svreinterpret_s8(b)));
+  }
+  for (; i < n; i += w) {
+    const auto p = svwhilelt_b32(i, n);
+    svst1b_s32(p, out + i, Quantize(p, in + i));
+  }
+}
+
 } // namespace tesseract
 #endif

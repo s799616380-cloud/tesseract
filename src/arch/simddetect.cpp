@@ -298,6 +298,7 @@ static void SetDotProduct(DotProductFunction f, const IntSimdMatrix *m = nullptr
     if (getauxval(AT_HWCAP) & HWCAP_SVE) {
       TanhVector = TanhVectorSVE;
       LogisticVector = LogisticVectorSVE;
+      FloatToInt8Vector = FloatToInt8VectorSVE;
     }
 #endif
     if (kAdamUpdateUsesDouble) {
