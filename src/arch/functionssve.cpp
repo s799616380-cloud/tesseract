@@ -39,7 +39,7 @@ static inline svfloat32_t TableInterp(svbool_t pg, const float *table, svfloat32
   const svuint32_t idx = svcvt_u32_f32_x(pg, xs);                   // FCVTZU, saturating
   const svbool_t in = svcmple_n_u32(pg, idx, kTableSize - 2);        // index < kTableSize - 1
   const svfloat32_t i0 = svld1_gather_u32index_f32(in, table, idx);
-  const svfloat32_t i1 = svld1_gather_u32index_f32(in, table, svadd_n_u32_x(in, idx, 1));
+  const svfloat32_t i1 = svld1_gather_u32index_f32(in, table+1, idx);
   const svfloat32_t d = svsub_f32_x(pg, xs, svcvt_f32_u32_x(pg, idx)); // x - index
   const svfloat32_t diff = svsub_f32_x(pg, i1, i0);                    // i1 - i0
   const svfloat32_t r = svmla_f32_x(pg, i0, diff, d);                  // i0 + diff * d (fused)
@@ -49,7 +49,7 @@ static inline svfloat32_t TableInterp(svbool_t pg, const float *table, svfloat32
 // Scaled magnitude as the scalar code computes it: x * 256, negated for x < 0.
 static inline svfloat32_t ScaledMagnitude(svbool_t pg, svbool_t neg, svfloat32_t x) {
   const svfloat32_t xs = svmul_n_f32_x(pg, x, kScaleFactor);
-  return svneg_f32_m(xs, neg, xs);
+  return svabs_f32_x(pg,xs);
 }
 
 static inline svfloat32_t TanhSVE(svbool_t pg, svfloat32_t x) {
@@ -65,14 +65,32 @@ static inline svfloat32_t LogisticSVE(svbool_t pg, svfloat32_t x) {
 }
 
 void TanhInplaceSVE(int n, float *inout) {
-  for (int i = 0; i < n; i += static_cast<int>(svcntw())) {
+  int i=0;
+  const int w=svcntw();
+  for(;i+2*w<=n;i+=2*w){
+    auto p=svptrue_b32();
+    auto a=svld1(p,inout+i), b=svld1(p,inout+i+w);
+    auto x=TanhSVE(p,a), y=TanhSVE(p,b);
+    svst1(p,inout+i,x);
+    svst1(p,inout+i+w,y);
+  }
+  for (; i < n; i += static_cast<int>(svcntw())) {
     const svbool_t pg = svwhilelt_b32(i, n);
     svst1_f32(pg, inout + i, TanhSVE(pg, svld1_f32(pg, inout + i)));
   }
 }
 
 void LogisticInplaceSVE(int n, float *inout) {
-  for (int i = 0; i < n; i += static_cast<int>(svcntw())) {
+  int i=0;
+  const int w=svcntw();
+  for(;i+2*w<=n;i+=2*w){
+    auto p=svptrue_b32();
+    auto a=svld1(p,inout+i), b=svld1(p,inout+i+w);
+    auto x=LogisticSVE(p,a), y=LogisticSVE(p,b);
+    svst1(p,inout+i,x);
+    svst1(p,inout+i+w,y);
+  }
+  for (; i < n; i += static_cast<int>(svcntw())) {
     const svbool_t pg = svwhilelt_b32(i, n);
     svst1_f32(pg, inout + i, LogisticSVE(pg, svld1_f32(pg, inout + i)));
   }
