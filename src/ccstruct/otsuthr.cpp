@@ -16,6 +16,9 @@
  *
  **********************************************************************/
 
+#if defined(__aarch64__)
+#  include <arm_neon.h>
+#endif
 #include "otsuthr.h"
 
 #include <cstring>
@@ -100,6 +103,31 @@ void HistogramRect(Image src_pix, int channel, int left, int top, int width, int
   l_uint32 *srcdata = pixGetData(src_pix);
   for (int y = top; y < bottom; ++y) {
     const l_uint32 *linedata = srcdata + y * src_wpl;
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+    if (num_channels == 4) {
+      int x = 0;
+      for (; x <= width - 16; x += 16) {
+        // Leptonica stores the first channel in the most significant byte.
+        const auto pixels = vld4q_u8(reinterpret_cast<const uint8_t *>(linedata + left + x));
+        const auto bytes = pixels.val[3 - channel];
+        const uint8_t first = vgetq_lane_u8(bytes, 0);
+        if (vmaxvq_u8(veorq_u8(bytes, vdupq_n_u8(first))) == 0) {
+          histogram[first] += 16;
+        } else {
+          uint8_t values[16];
+          vst1q_u8(values, bytes);
+          for (auto pixel : values) {
+            ++histogram[pixel];
+          }
+        }
+      }
+      for (; x < width; ++x) {
+        ++histogram[Image::getDataByte(linedata, (x + left) * 4 + channel)];
+      }
+      continue;
+    }
+#endif
+
     for (int x = 0; x < width; ++x) {
       int pixel = Image::getDataByte(linedata, (x + left) * num_channels + channel);
       ++histogram[pixel];
