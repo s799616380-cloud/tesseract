@@ -107,7 +107,22 @@ void TanhMultiplySVE(const float *u, const float *v, int n, float *out) {
 // Scalar reference: ClipToRange(IntCastRounded(x * INT8_MAX), -INT8_MAX, INT8_MAX), with
 // IntCastRounded(y) = y >= 0 ? int(y + 0.5f) : -int(-y + 0.5f). No fused ops.
 void QuantizeInt8SVE(const float *in, int n, int8_t *out) {
-  for (int i = 0; i < n; i += static_cast<int>(svcntw())) {
+
+  int i=0;
+  const int w=svcntw();
+  for(;i+4*w<=n;i+=4*w){
+    auto p=svptrue_b32();
+    auto cv=[&](const float *x){
+      auto y=svmul_n_f32_x(p,svld1_f32(p,x),127.f);
+      auto mag=svadd_n_f32_x(p,svabs_f32_x(p,y),0.5f);
+      auto q=svmin_n_s32_x(p,svcvt_s32_f32_x(p,mag),127);
+      return svreinterpret_s16(svneg_s32_m(q,svcmplt_n_f32(p,y,0.f),q));
+    };
+    auto a=svuzp1_s16(cv(in+i),cv(in+i+w));
+    auto b=svuzp1_s16(cv(in+i+2*w),cv(in+i+3*w));
+    svst1_s8(svptrue_b8(),out+i,svuzp1_s8(svreinterpret_s8(a),svreinterpret_s8(b)));
+  }
+  for (; i < n; i += static_cast<int>(svcntw())) {
     const svbool_t pg = svwhilelt_b32(i, n);
     const svfloat32_t y = svmul_n_f32_x(pg, svld1_f32(pg, in + i), 127.0f);
     const svbool_t neg = svcmplt_n_f32(pg, y, 0.0f);
