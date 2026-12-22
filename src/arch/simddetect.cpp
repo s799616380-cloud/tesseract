@@ -294,6 +294,12 @@ static void SetDotProduct(DotProductFunction f, const IntSimdMatrix *m = nullptr
     TanhVector = TanhVectorNEON;
     LogisticVector = LogisticVectorNEON;
     FloatToInt8Vector = FloatToInt8VectorNEON;
+#if defined(TESS_HAVE_SVE_KERNELS) && defined(HWCAP_SVE)
+    if (getauxval(AT_HWCAP) & HWCAP_SVE) {
+      TanhVector = TanhVectorSVE;
+      LogisticVector = LogisticVectorSVE;
+    }
+#endif
     if (kAdamUpdateUsesDouble) {
       AdamUpdate = AdamUpdateNEON;
     }

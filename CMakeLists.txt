@@ -715,6 +715,17 @@ if(HAVE_NEON)
   list(APPEND arch_files_opt src/arch/dotproductneon.cpp
        src/arch/functionsneon.cpp src/arch/intsimdmatrixi8mm.cpp
        src/arch/intsimdmatrixneon.cpp)
+  if(FAST_FLOAT AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+     CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64.*|AARCH64.*")
+    check_cxx_compiler_flag("-march=armv8-a+sve" HAVE_ARM_SVE_FLAG)
+    if(HAVE_ARM_SVE_FLAG)
+      list(APPEND arch_files_opt src/arch/functionssve.cpp)
+      set_source_files_properties(src/arch/functionssve.cpp PROPERTIES
+        COMPILE_OPTIONS "-march=armv8-a+sve" SKIP_PRECOMPILE_HEADERS ON)
+      set_property(SOURCE src/arch/simddetect.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS TESS_HAVE_SVE_KERNELS)
+    endif()
+  endif()
   if(NEON_COMPILE_FLAGS)
     set_source_files_properties(
       src/arch/dotproductneon.cpp src/arch/functionsneon.cpp

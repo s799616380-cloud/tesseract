@@ -54,6 +54,10 @@ void CrossDotProductsNEON(const float *u, int num_u, const float *v, int num_v,
 // Non-linearity functions and conversion to int8_t for n values with NEON
 // (src/arch/functionsneon.cpp), see TanhVector, LogisticVector and
 // FloatToInt8Vector in simddetect.h.
+#if defined(__aarch64__)
+void TanhVectorSVE(int n, const float *in, float *out);
+void LogisticVectorSVE(int n, const float *in, float *out);
+#endif
 void TanhVectorNEON(int n, const float *in, float *out);
 void LogisticVectorNEON(int n, const float *in, float *out);
 void FloatToInt8VectorNEON(int n, const float *in, int8_t *out);
