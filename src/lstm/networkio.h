@@ -115,6 +115,13 @@ public:
     ASSERT_HOST(!int_mode_);
     return f_[t];
   }
+#if defined(__aarch64__)
+  // Writable int8 row (aarch64 Convolve fast path).
+  int8_t *mutable_i(int t) {
+    ASSERT_HOST(int_mode_);
+    return i_[t];
+  }
+#endif
   const int8_t *i(int t) const {
     ASSERT_HOST(int_mode_);
     return i_[t];

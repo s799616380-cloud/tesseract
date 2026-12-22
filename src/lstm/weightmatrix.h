@@ -135,6 +135,15 @@ public:
   // Asserts that the call matches what we have.
   void MatrixDotVector(const TFloat *u, TFloat *v) const;
   void MatrixDotVector(const int8_t *u, TFloat *v) const;
+#if defined(__aarch64__)
+  // aarch64 i8mm split of the int8 product (see intsimdmatrixi8mm.h):
+  // int32 products of the first in_blocks*8 inputs for num_t rows of u, and
+  // the per-row completion. Only valid with the NEON weight layout.
+  void InputPartialProducts(int in_blocks, const int8_t *u, int u_stride, int num_t,
+                            int32_t *out, int out_stride) const;
+  void MatrixDotVectorWithPartial(int in_blocks, const int32_t *pre, const int8_t *u,
+                                  TFloat *v) const;
+#endif
   // MatrixDotVector for peep weights, MultiplyAccumulate adds the
   // component-wise products of *this[0] and v to inout.
   void MultiplyAccumulate(const TFloat *v, TFloat *inout);

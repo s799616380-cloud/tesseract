@@ -174,6 +174,13 @@ protected:
   /// from the class, using thresholds/hi_values to the output pix.
   /// NOTE that num_channels is the size of the thresholds and hi_values
   // arrays and also the bytes per pixel in src_pix.
+#if defined(__aarch64__)
+  void ThresholdRowsGray8NEON(const uint32_t *srcdata, int src_wpl, uint32_t *pixdata, int wpl,
+                              int threshold, bool black_if_greater) const;
+  void ThresholdRowsRGBA32NEON(const uint32_t *srcdata, int src_wpl, uint32_t *pixdata, int wpl,
+                               const std::vector<int> &thresholds,
+                               const std::vector<int> &hi_values) const;
+#endif
   void ThresholdRectToPix(Image src_pix, int num_channels, const std::vector<int> &thresholds,
                           const std::vector <int> &hi_values, Image *pix) const;
 

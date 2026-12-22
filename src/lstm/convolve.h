@@ -29,6 +29,11 @@ namespace tesseract {
 // affect the size of its input. Achieves this by bringing in random values in
 // out-of-input areas.
 class Convolve : public Network {
+#if defined(__aarch64__)
+  // aarch64 NEON fast path of Forward (see convolve.cpp).
+  bool ForwardPatches3x3NEON(const NetworkIO &input, NetworkIO *output);
+  void BorderPatch(const NetworkIO &input, const StrideMap::Index &dest_index, NetworkIO *output);
+#endif
 public:
   // The area of convolution is 2*half_x + 1 by 2*half_y + 1, forcing it to
   // always be odd, so the center is the current pixel.

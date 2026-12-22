@@ -20,6 +20,10 @@
 
 #include "helpers.h"
 #include "tesstypes.h"
+#include "functionssve.h"
+#include "simddetect.h"
+
+#include <type_traits>
 
 // Setting this to 1 or more causes massive dumps of debug data: weights,
 // updates, internal calculations etc, and reduces the number of test iterations
@@ -162,6 +166,17 @@ struct IdentityFunc {
 // Applies Func in-place to inout, of size n.
 template <class Func>
 inline void FuncInplace(int n, TFloat *inout) {
+#if defined(TESS_SVE_FUNCS)
+  if (SIMDDetect::IsSVEAvailable()) {
+    if constexpr (std::is_same_v<Func, GFunc> || std::is_same_v<Func, HFunc>) {
+      TanhInplaceSVE(n, inout);
+      return;
+    } else if constexpr (std::is_same_v<Func, FFunc>) {
+      LogisticInplaceSVE(n, inout);
+      return;
+    }
+  }
+#endif
   Func f;
   for (int i = 0; i < n; ++i) {
     inout[i] = f(inout[i]);
@@ -171,6 +186,14 @@ inline void FuncInplace(int n, TFloat *inout) {
 // putting the product in out, all of size n.
 template <class Func>
 inline void FuncMultiply(const TFloat *u, const TFloat *v, int n, TFloat *out) {
+#if defined(TESS_SVE_FUNCS)
+  if constexpr (std::is_same_v<Func, GFunc> || std::is_same_v<Func, HFunc>) {
+    if (SIMDDetect::IsSVEAvailable()) {
+      TanhMultiplySVE(u, v, n, out);
+      return;
+    }
+  }
+#endif
   Func f;
   for (int i = 0; i < n; ++i) {
     out[i] = f(u[i]) * v[i];

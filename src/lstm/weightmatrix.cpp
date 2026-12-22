@@ -19,6 +19,9 @@
 
 #include <cassert> // for assert
 #include "intsimdmatrix.h"
+#if defined(__aarch64__)
+#  include "intsimdmatrixi8mm.h"
+#endif
 #include "simddetect.h" // for DotProduct
 #include "statistc.h"
 #include "tprintf.h"    // forTFloat
@@ -399,6 +402,22 @@ void WeightMatrix::MatrixDotVector(const int8_t *u, TFloat *v) const {
     IntSimdMatrix::MatrixDotVector(wi_, scales_, u, v);
   }
 }
+
+#if defined(__aarch64__)
+void WeightMatrix::InputPartialProducts(int in_blocks, const int8_t *u, int u_stride, int num_t,
+                                        int32_t *out, int out_stride) const {
+  assert(int_mode_);
+  InputPartialProductsI8MM(wi_.dim1(), wi_.dim2() - 1, &shaped_w_[0], in_blocks, u, u_stride,
+                           num_t, out, out_stride);
+}
+
+void WeightMatrix::MatrixDotVectorWithPartial(int in_blocks, const int32_t *pre, const int8_t *u,
+                                              TFloat *v) const {
+  assert(int_mode_);
+  MatrixDotVectorWithPartialDot(wi_.dim1(), wi_.dim2() - 1, &shaped_w_[0], &scales_[0], in_blocks,
+                                pre, u, v);
+}
+#endif
 
 // MatrixDotVector for peep weights, MultiplyAccumulate adds the
 // component-wise products of *this[0] and v to inout.

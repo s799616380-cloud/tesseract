@@ -63,6 +63,20 @@ public:
   static inline bool IsNEONAvailable() {
     return detector.neon_available_;
   }
+  // Returns true if SVE is available on this system (aarch64 only).
+  static inline bool IsSVEAvailable() {
+    return detector.sve_available_;
+  }
+  // Returns true if the Armv8.6 int8 matrix multiply extension (i8mm) can be
+  // used (aarch64 only; TESSERACT_NO_I8MM or TESSERACT_ARM_OPT=0 disable it).
+  static inline bool IsI8MMAvailable() {
+    return detector.i8mm_available_;
+  }
+  // Returns true if the aarch64 NEON/SVE optimization set is enabled
+  // (aarch64 only; TESSERACT_ARM_OPT=0 disables it).
+  static inline bool IsArmOptEnabled() {
+    return detector.arm_opt_enabled_;
+  }
   // Returns true if RVV is available on this system.
   static inline bool IsRVVAvailable() {
     return detector.rvv_available_;
@@ -90,6 +104,14 @@ private:
   static TESS_API bool sse_available_;
   // If true, then NEON has been detected.
   static TESS_API bool neon_available_;
+  // If true, then the aarch64 dot-product extension (SDOT) has been detected.
+  static TESS_API bool dotprod_available_;
+  // If true, then SVE has been detected (aarch64 only).
+  static TESS_API bool sve_available_;
+  // If true, then i8mm (SMMLA) has been detected (aarch64 only).
+  static TESS_API bool i8mm_available_;
+  // If true, the aarch64 NEON/SVE optimization set is enabled.
+  static TESS_API bool arm_opt_enabled_;
   // If true, then RVV has been detected.
   static TESS_API bool rvv_available_;
 };

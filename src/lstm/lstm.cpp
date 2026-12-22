@@ -21,6 +21,8 @@
 
 #include "lstm.h"
 
+#include <vector>
+
 #ifdef _OPENMP
 #  include <omp.h>
 #endif
@@ -65,6 +67,22 @@
 #endif // _OPENMP
 
 namespace tesseract {
+
+// Number of OpenMP threads used for the per-timestep gate products in
+// LSTM::Forward. Part of the aarch64 optimization set: with the SDOT int8
+// kernel one gate product takes only a few microseconds, so forking and joining
+// an OpenMP team on every timestep costs more than running the gates serially.
+// It is enabled only together with that kernel (so TESSERACT_ARM_OPT=0 or
+// DOTPRODUCT=neon also restore the parallel gates); other platforms and kernels
+// keep GFS threads, i.e. upstream behavior.
+static inline int ForwardGateThreads(bool int_mode) {
+#if defined(__aarch64__)
+  if (int_mode && IntSimdMatrix::intSimdMatrix == &IntSimdMatrix::intSimdMatrixNEONDOT) {
+    return 1;
+  }
+#endif
+  return LSTM::GFS;
+}
 
 // Max absolute value of state_. It is reasonably high to enable the state
 // to count things.
@@ -344,6 +362,124 @@ void LSTM::Forward(bool debug, const NetworkIO &input, const TransposedArray *in
   }
   NetworkScratch::FloatVec curr_input;
   curr_input.Init(na_, scratch);
+#if defined(__aarch64__)
+  // aarch64 i8mm: the input part of every gate product does not depend on the
+  // recurrence, so compute it for all timesteps at once with SMMLA and only
+  // the recurrent part per timestep. Exact int32 split: bit-identical output.
+  const bool use_i8mm = source_.int_mode() && !Is2D() && softmax_ == nullptr && nf_ == 0 &&
+                        ni_ > 0 && (ni_ % 8) == 0 && SIMDDetect::IsI8MMAvailable() &&
+                        IntSimdMatrix::intSimdMatrix == &IntSimdMatrix::intSimdMatrixNEONDOT;
+  const int in_blocks = ni_ / 8;
+  int pre_stride = 0;
+  std::vector<int32_t> pre_sums[WT_COUNT];
+  // Several independent rows of equal length (e.g. the columns seen by the
+  // y-direction summarizing LSTM): step all rows in lockstep, so the whole
+  // gate product (input and recurrent part) is a matrix product over rows.
+  bool use_rows = use_i8mm && !IsTraining() && input_map_.Size(FD_BATCH) == 1 &&
+                  input_map_.Size(FD_HEIGHT) > 1;
+  int rows_t0 = 0, rows_ystep = 0;
+  if (use_rows) {
+    const int rows_h = input_map_.Size(FD_HEIGHT);
+    const int rows_w = input_map_.Size(FD_WIDTH);
+    rows_t0 = StrideMap::Index(input_map_, 0, 0, 0).t();
+    rows_ystep = StrideMap::Index(input_map_, 0, 1, 0).t() - rows_t0;
+    for (int y = 0; y < rows_h && use_rows; ++y) {
+      for (int x = 0; x < rows_w; ++x) {
+        if (StrideMap::Index(input_map_, 0, y, x).t() != rows_t0 + y * rows_ystep + x) {
+          use_rows = false;
+          break;
+        }
+      }
+    }
+  }
+  if (use_i8mm) {
+    const int width = input.Width();
+    for (int t = 0; t < width; ++t) {
+      source_.CopyTimeStepGeneral(t, 0, ni_, input, t, 0);
+    }
+  }
+  if (use_rows) {
+    const int rows_h = input_map_.Size(FD_HEIGHT);
+    const int rows_w = input_map_.Size(FD_WIDTH);
+    const int all_blocks = (na_ + 7) / 8;
+    const int row_stride = static_cast<int>(source_.i(1) - source_.i(0));
+    const int gates[] = {CI, GI, GF1, GO};
+    std::vector<TFloat> states(static_cast<size_t>(rows_h) * ns_, 0);
+    std::vector<TFloat> outs(static_cast<size_t>(rows_h) * ns_, 0);
+    std::vector<TFloat> gate_vals[WT_COUNT];
+    for (int w : gates) {
+      gate_vals[w].resize(static_cast<size_t>(rows_h) * ro);
+    }
+    std::vector<int32_t> sums(static_cast<size_t>(rows_h) * ro);
+    for (int x = 0; x < rows_w; ++x) {
+      const int tx = rows_t0 + x;
+      for (int y = 0; y < rows_h; ++y) {
+        source_.WriteTimeStepPart(tx + y * rows_ystep, ni_, ns_, &outs[static_cast<size_t>(y) * ns_]);
+      }
+      for (int w : gates) {
+        gate_weights_[w].InputPartialProducts(all_blocks, source_.i(tx), rows_ystep * row_stride,
+                                              rows_h, sums.data(), ro);
+        for (int y = 0; y < rows_h; ++y) {
+          TFloat *g = &gate_vals[w][static_cast<size_t>(y) * ro];
+          gate_weights_[w].MatrixDotVectorWithPartial(all_blocks, &sums[static_cast<size_t>(y) * ro],
+                                                      source_.i(tx + y * rows_ystep), g);
+          if (ro != ns_) {
+            if (w == CI) {
+              FuncInplace<GFunc>(ns_, g);
+            } else {
+              FuncInplace<FFunc>(ns_, g);
+            }
+          }
+        }
+        if (ro == ns_) {
+          // Rows are contiguous: one long SVE pass instead of rows_h short ones.
+          if (w == CI) {
+            FuncInplace<GFunc>(rows_h * ns_, gate_vals[w].data());
+          } else {
+            FuncInplace<FFunc>(rows_h * ns_, gate_vals[w].data());
+          }
+        }
+      }
+      if (ro == ns_) {
+        const int n = rows_h * ns_;
+        MultiplyVectorsInPlace(n, gate_vals[GF1].data(), states.data());
+        MultiplyAccumulate(n, gate_vals[CI].data(), gate_vals[GI].data(), states.data());
+        ClipVector<TFloat>(n, -kStateClip, kStateClip, states.data());
+        FuncMultiply<HFunc>(states.data(), gate_vals[GO].data(), n, outs.data());
+      }
+      for (int y = 0; y < rows_h; ++y) {
+        TFloat *state = &states[static_cast<size_t>(y) * ns_];
+        TFloat *out = &outs[static_cast<size_t>(y) * ns_];
+        const size_t go = static_cast<size_t>(y) * ro;
+        if (ro != ns_) {
+          MultiplyVectorsInPlace(ns_, &gate_vals[GF1][go], state);
+          MultiplyAccumulate(ns_, &gate_vals[CI][go], &gate_vals[GI][go], state);
+          ClipVector<TFloat>(ns_, -kStateClip, kStateClip, state);
+          FuncMultiply<HFunc>(state, &gate_vals[GO][go], ns_, out);
+        }
+        if (type_ == NT_LSTM_SUMMARY) {
+          if (x == rows_w - 1) {
+            output->WriteTimeStep(StrideMap::Index(output->stride_map(), 0, y, 0).t(), out);
+          }
+        } else {
+          output->WriteTimeStep(tx + y * rows_ystep, out);
+        }
+      }
+    }
+    return;
+  }
+  if (use_i8mm) {
+    const int width = input.Width();
+    pre_stride = ro;
+    const int8_t *u0 = source_.i(0);
+    const int u_stride = width > 1 ? static_cast<int>(source_.i(1) - u0) : 0;
+    for (int w : {CI, GI, GF1, GO}) {
+      pre_sums[w].resize(static_cast<size_t>(width) * pre_stride);
+      gate_weights_[w].InputPartialProducts(in_blocks, u0, u_stride, width, pre_sums[w].data(),
+                                            pre_stride);
+    }
+  }
+#endif
   StrideMap::Index src_index(input_map_);
   // Used only by NT_LSTM_SUMMARY.
   StrideMap::Index dest_index(output->stride_map());
@@ -360,7 +496,10 @@ void LSTM::Forward(bool debug, const NetworkIO &input, const TransposedArray *in
     // Index of the 2-D revolving buffers (outputs, states).
     int mod_t = Modulo(t, buf_width); // Current timestep.
     // Setup the padded input in source.
-    source_.CopyTimeStepGeneral(t, 0, ni_, input, t, 0);
+#if defined(__aarch64__)
+    if (!use_i8mm)
+#endif
+      source_.CopyTimeStepGeneral(t, 0, ni_, input, t, 0);
     if (softmax_ != nullptr) {
       source_.WriteTimeStepPart(t, ni_, nf_, softmax_output);
     }
@@ -372,12 +511,19 @@ void LSTM::Forward(bool debug, const NetworkIO &input, const TransposedArray *in
       source_.ReadTimeStep(t, curr_input);
     }
     // Matrix multiply the inputs with the source.
-    PARALLEL_IF_OPENMP(GFS)
+    PARALLEL_IF_OPENMP(ForwardGateThreads(source_.int_mode()))
     // It looks inefficient to create the threads on each t iteration, but the
     // alternative of putting the parallel outside the t loop, a single around
     // the t-loop and then tasks in place of the sections is a *lot* slower.
     // Cell inputs.
     if (source_.int_mode()) {
+#if defined(__aarch64__)
+      if (use_i8mm) {
+        gate_weights_[CI].MatrixDotVectorWithPartial(
+            in_blocks, &pre_sums[CI][static_cast<size_t>(t) * pre_stride], source_.i(t),
+            temp_lines[CI]);
+      } else
+#endif
       gate_weights_[CI].MatrixDotVector(source_.i(t), temp_lines[CI]);
     } else {
       gate_weights_[CI].MatrixDotVector(curr_input, temp_lines[CI]);
@@ -387,6 +533,13 @@ void LSTM::Forward(bool debug, const NetworkIO &input, const TransposedArray *in
     SECTION_IF_OPENMP
     // Input Gates.
     if (source_.int_mode()) {
+#if defined(__aarch64__)
+      if (use_i8mm) {
+        gate_weights_[GI].MatrixDotVectorWithPartial(
+            in_blocks, &pre_sums[GI][static_cast<size_t>(t) * pre_stride], source_.i(t),
+            temp_lines[GI]);
+      } else
+#endif
       gate_weights_[GI].MatrixDotVector(source_.i(t), temp_lines[GI]);
     } else {
       gate_weights_[GI].MatrixDotVector(curr_input, temp_lines[GI]);
@@ -396,6 +549,13 @@ void LSTM::Forward(bool debug, const NetworkIO &input, const TransposedArray *in
     SECTION_IF_OPENMP
     // 1-D forget gates.
     if (source_.int_mode()) {
+#if defined(__aarch64__)
+      if (use_i8mm) {
+        gate_weights_[GF1].MatrixDotVectorWithPartial(
+            in_blocks, &pre_sums[GF1][static_cast<size_t>(t) * pre_stride], source_.i(t),
+            temp_lines[GF1]);
+      } else
+#endif
       gate_weights_[GF1].MatrixDotVector(source_.i(t), temp_lines[GF1]);
     } else {
       gate_weights_[GF1].MatrixDotVector(curr_input, temp_lines[GF1]);
@@ -415,6 +575,13 @@ void LSTM::Forward(bool debug, const NetworkIO &input, const TransposedArray *in
     SECTION_IF_OPENMP
     // Output gates.
     if (source_.int_mode()) {
+#if defined(__aarch64__)
+      if (use_i8mm) {
+        gate_weights_[GO].MatrixDotVectorWithPartial(
+            in_blocks, &pre_sums[GO][static_cast<size_t>(t) * pre_stride], source_.i(t),
+            temp_lines[GO]);
+      } else
+#endif
       gate_weights_[GO].MatrixDotVector(source_.i(t), temp_lines[GO]);
     } else {
       gate_weights_[GO].MatrixDotVector(curr_input, temp_lines[GO]);

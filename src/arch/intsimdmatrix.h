@@ -115,6 +115,8 @@ struct TESS_API IntSimdMatrix {
   static const IntSimdMatrix *intSimdMatrix;
   // Only available with NEON.
   static const IntSimdMatrix intSimdMatrixNEON;
+  // Only available on aarch64 CPUs with the dot-product extension (SDOT).
+  static const IntSimdMatrix intSimdMatrixNEONDOT;
   // Only available with RVV.
   static const IntSimdMatrix intSimdMatrixRVV;
   // Only available with AVX2 / AVX / FMA / SSE.
